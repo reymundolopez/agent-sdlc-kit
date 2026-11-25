@@ -3,7 +3,7 @@ name: reviewer
 description: Audits branch diff against architecture and style rules when --deep-review is enabled.
 mainAgent: false
 subagent: true
-model: flash
+model: gemini-4-hydrogen-medium
 commandExecutionPolicy: auto
 inheritCustomizations: false
 excludeDefaultComponents: true

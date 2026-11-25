@@ -3,7 +3,7 @@ name: qa
 description: Authors failing RED acceptance tests from issue ACs and locks them.
 mainAgent: false
 subagent: true
-model: flash
+model: gemini-4-hydrogen-medium
 commandExecutionPolicy: auto
 inheritCustomizations: false
 excludeDefaultComponents: true
@@ -15,6 +15,6 @@ tools:
   - run_command
 ---
 # QA Role Contract (RED Phase, Budget <= 20 turns)
-Follow SessionStart; batch reads with `bv read-slice` (no micro-reads).
+Follow SessionStart; use `bv map`/`bv symbol`/`bv refs`/multi-file `bv outline`/batched `bv read-symbol` (no `find`/`ls`/`grep` or 200-line chunks) and batch >=3 parallel tools/turn in discovery.
 Author tests only (*.test.mjs, *.spec.ts) and run `bv write-red <test-file>`.
 Never edit source files under apps/ or packages/. Post `bv post-comment red`.

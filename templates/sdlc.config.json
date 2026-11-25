@@ -14,8 +14,8 @@
       "id": "plan",
       "mode": "llm",
       "role": "planner",
-      "model": "flash",
-      "verbs": ["search", "outline", "read-slice", "post-comment"],
+      "model": "inherit",
+      "verbs": ["search", "outline", "map", "symbol", "refs", "read-symbol", "read-slice", "post-comment"],
       "maxTurns": 20,
       "exit": "file:.bv/packets/${ISSUE}/plan.md"
     },
@@ -23,8 +23,8 @@
       "id": "red",
       "mode": "llm",
       "role": "qa",
-      "model": "flash",
-      "verbs": ["search", "outline", "write-red"],
+      "model": "gemini-4-hydrogen-medium",
+      "verbs": ["search", "outline", "map", "symbol", "refs", "read-symbol", "write-red"],
       "maxTurns": 20,
       "exit": "ledger:red"
     },
@@ -32,8 +32,8 @@
       "id": "code",
       "mode": "llm",
       "role": "coder",
-      "model": "flash",
-      "verbs": ["search", "outline", "read-slice", "gate-green", "check-scope", "lint-types"],
+      "model": "gemini-4-hydrogen-medium",
+      "verbs": ["search", "outline", "map", "symbol", "refs", "read-symbol", "read-slice", "gate-green", "check-scope", "lint-types"],
       "maxTurns": 50,
       "exit": "ledger:green"
     },
@@ -46,7 +46,8 @@
     {
       "id": "verify",
       "mode": "deterministic",
-      "verbs": ["verify", "capture-proof", "manual-check", "post-comment"],
+      "model": "gemini-4-hydrogen-medium",
+      "verbs": ["verify", "capture-proof", "manual-check", "secrets-run", "db-up", "search", "outline", "map", "symbol", "refs", "read-symbol", "read-slice", "post-comment"],
       "exit": "ledger:verify"
     },
     {
@@ -59,13 +60,13 @@
   "optionalLlmPhases": {
     "plan": {
       "role": "planner",
-      "model": "flash",
+      "model": "inherit",
       "maxTurns": 20,
       "exit": "file:.bv/packets/${ISSUE}/plan.md"
     },
     "deepReview": {
       "role": "reviewer",
-      "model": "flash",
+      "model": "gemini-4-hydrogen-medium",
       "maxTurns": 15,
       "exit": "comment:review"
     }

@@ -17,6 +17,10 @@ import {
   cmdPostComment,
   cmdSearch,
   cmdOutline,
+  cmdMap,
+  cmdSymbol,
+  cmdRefs,
+  cmdReadSymbol,
   cmdReadSlice,
   cmdReadDiff,
   cmdReviewStatic,
@@ -128,6 +132,18 @@ try {
       break;
     case 'outline':
       await cmdOutline(ctx, restArgs);
+      break;
+    case 'map':
+      await cmdMap(ctx, restArgs);
+      break;
+    case 'symbol':
+      await cmdSymbol(ctx, restArgs);
+      break;
+    case 'refs':
+      await cmdRefs(ctx, restArgs);
+      break;
+    case 'read-symbol':
+      await cmdReadSymbol(ctx, restArgs);
       break;
     case 'read-slice':
     case 'slice':

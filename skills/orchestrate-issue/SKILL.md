@@ -59,37 +59,40 @@ flowchart LR
     Ship --> Done([Close Issue])
 ```
 
-### Phase 1: Planning (`planner` subagent, budget <= 20 turns)
+### Phase 1: Planning (`planner` subagent, budget <= 20 turns, model: `inherit`)
 - **Role:** Systems Architect & Product Planner.
+- **Model Routing:** Always use `Model: "inherit"` via `invoke_subagent` so `planner` inherits the active orchestrator session's model (e.g., Gemini 4 Argon).
 - **Task:** Unify scope and technical architecture into `.bv/packets/ISSUE-<id>/plan.md` with:
   - **Section 1: Black-Box Acceptance Criteria** (falsifiable expected outputs).
   - **Section 2: White-Box Technical Blueprint** (affected modules, APIs, route/proxy changes, architectural constraints).
-- **Rule:** Batch AST reads with `bv read-slice` and `bv outline`. Do NOT issue unbatched single-file micro-reads.
+- **Rule:** Navigate with `bv map`, `bv symbol`, `bv refs`, multi-file `bv outline`, and batched `bv read-symbol` instead of sequential `find`/`ls`/`grep` or 200-line chunking. Batch independent tool calls in parallel per turn (target >=3 tools/turn during discovery; avoid single-tool turns).
 - **Packet:** `.bv/packets/ISSUE-<id>/plan.md`
-- **Action:** Transition phase with `bv set-phase plan --issue <id>`, invoke `planner` subagent, and publish the plan comment:
+- **Action:** Transition phase with `bv set-phase plan --issue <id>`, invoke `planner` subagent (`Model: "inherit"`), and publish the plan comment:
   ```bash
   bv post-comment plan --issue <id>
   ```
 
-### Phase 2: QA Acceptance (`qa` subagent, budget <= 20 turns)
+### Phase 2: QA Acceptance (`qa` worker, budget <= 20 turns, model: `gemini-4-hydrogen-medium`)
 - **Role:** QA Acceptance Engineer.
+- **Model Routing:** Strictly pin to `gemini-4-hydrogen-medium` (`Gemini 4 Hydrogen (Medium)`). Because `invoke_subagent` only accepts generic tiers (`inherit`, `flash_lite`, `flash`, `pro`), spawn `qa` via `swarm(action: "add", name: "qa", model: "gemini-4-hydrogen-medium", brief: ...)` so it never inherits a non-Hydrogen session model or falls back to Gemini 3.8 Flash.
 - **Task:** Author failing (RED) acceptance tests based strictly on `plan.md` Section 1 ACs.
-- **Constraint:** Must NEVER edit `apps/**` or `packages/**` source code. Batch reads via `bv read-slice`.
+- **Constraint:** Must NEVER edit `apps/**` or `packages/**` source code. Use `bv map`, `bv symbol`, `bv refs`, multi-file `bv outline`, and batched `bv read-symbol` (instead of sequential `find`/`ls`/`grep` or 200-line chunking) and batch >=3 independent tool calls per turn during discovery.
 - **Packet:** `.bv/packets/ISSUE-<id>/red.md`
 - **Locking:** Author tests and lock with `bv write-red <test-file> --issue <id>`.
-- **Action:** Transition phase with `bv set-phase red --issue <id>`, invoke `qa` subagent, verify tests fail, and post red comment:
+- **Action:** Transition phase with `bv set-phase red --issue <id>`, spawn `qa` pinned to `gemini-4-hydrogen-medium`, verify tests fail, and post red comment:
   ```bash
   bv post-comment red --issue <id>
   ```
 
-### Phase 3: Implementation (`coder` subagent, budget <= 50 turns)
+### Phase 3: Implementation (`coder` worker, budget <= 50 turns, model: `gemini-4-hydrogen-medium`)
 - **Role:** Full-Stack Developer.
+- **Model Routing:** Strictly pin to `gemini-4-hydrogen-medium` (`Gemini 4 Hydrogen (Medium)`) via `swarm(action: "add", name: "coder", model: "gemini-4-hydrogen-medium", brief: ...)`.
 - **Task:** Implement minimal, clean code changes under `apps/**` and `packages/**` to turn the locked RED tests green.
 - **Constraint:** Must NEVER modify locked RED test files of the active issue, `scripts/**`, or `.agents/**`. Historical regression tests whose requirements have been intentionally superseded can be maintained and updated only as part of explicit architectural maintenance issues.
-- **Rule:** Batch reads via `bv read-slice`. Avoid unbatched micro-reads.
+- **Rule:** Navigate with `bv map`, `bv symbol`, `bv refs`, multi-file `bv outline`, and batched `bv read-symbol` instead of sequential `find`/`ls`/`grep` or 200-line chunking. Batch >=3 independent tool calls per turn during discovery; avoid single-tool turns.
 - **Packet:** `.bv/packets/ISSUE-<id>/code.md`
 - **Verification:** Ensure `bv gate-green --issue <id>` passes cleanly.
-- **Action:** Transition phase with `bv set-phase code --issue <id>`, invoke `coder` subagent, verify tests pass, and post green comment:
+- **Action:** Transition phase with `bv set-phase code --issue <id>`, spawn `coder` pinned to `gemini-4-hydrogen-medium`, verify tests pass, and post green comment:
   ```bash
   bv post-comment green --issue <id>
   ```
@@ -108,11 +111,11 @@ flowchart LR
      ```bash
      bv post-comment review --issue <id>
      ```
-- **Deep Review Mode (`reviewer` subagent):**
-  - Spawn the `reviewer` subagent **only** if:
+- **Deep Review Mode (`reviewer` worker, model: `gemini-4-hydrogen-medium`):**
+  - Spawn the `reviewer` worker (pinned to `model: "gemini-4-hydrogen-medium"` via `swarm`) **only** if:
     a) `bv review-static` returns non-zero / flags architectural warnings, OR
     b) The user explicitly requested `--deep-review`.
-  - The subagent audits the branch diff, writes `.bv/packets/ISSUE-<id>/review.md`, and runs `bv post-comment review --issue <id>`.
+  - The worker audits the branch diff, writes `.bv/packets/ISSUE-<id>/review.md`, and runs `bv post-comment review --issue <id>`.
 
 ---
 
@@ -128,19 +131,23 @@ Once review is approved:
    ```bash
    bv prepush --issue <id>
    ```
-3. **Ship Branch & Create/Update PR:**
+3. **Pre-push E2E Browser Test (Tailscale / Local):**
+   - Run Playwright / Chrome DevTools MCP against local or Tailscale preview URL before shipping code to GitHub.
+   - Verify core user journeys affected by the changes.
+4. **Ship Branch & Create/Update PR:**
    ```bash
    bv ship --push --message "feat(issue-<id>): <summary>" --issue <id>
    ```
-4. **Monitor GitHub Actions CI:**
+5. **Monitor GitHub Actions CI:**
    ```bash
    bv watch-ci
    ```
-5. **Verify Live Deployment:**
+6. **Verify Live Deployment & User Confirmation Checkpoint:**
    ```bash
    bv verify-prod
    ```
-6. **Close Issue & Release Locks:**
+   - **Mandatory User Confirmation:** Ask the user if they want to run an automated browser verification test (Playwright / Chrome DevTools) on live or Tailscale preview before closing out the issue.
+7. **Close Issue & Release Locks:**
    ```bash
    bv close-issue --issue <id>
    ```

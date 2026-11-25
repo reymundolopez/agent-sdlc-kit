@@ -637,4 +637,193 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
     );
     assert.strictEqual(orchSetPhase.decision, 'allow', 'Root orchestrator is allowed to run bv set-phase red');
   });
+
+  it('Per-session read tracking: uses .bv/state/reads-<safeConvId>.jsonl without reading calls.jsonl and resets on SessionStart', () => {
+    const rawConvId = 'conv/perf:test*103';
+    const safeConvId = 'conv_perf_test_103';
+    const readsPath = join(tmpWorkspace, '.bv', 'state', `reads-${safeConvId}.jsonl`);
+    const callsPath = join(tmpWorkspace, '.bv', 'calls.jsonl');
+    const rel = 'apps/backend/src/per-session-reads.ts';
+    writeFileSync(join(tmpWorkspace, rel), 'export const perf = true;\n', 'utf8');
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 103, activeConversationId: rawConvId, phase: 'code' }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-103.json'),
+      JSON.stringify({ issue: 103, id: 'ISSUE-103', branch: 'feature/issue-103', phase: 'code', activeConversationId: rawConvId, attempts: {} }),
+      'utf8'
+    );
+    // Corrupt calls.jsonl to prove read_file does not parse calls.jsonl
+    writeFileSync(callsPath, '{NOT_VALID_JSON\n', 'utf8');
+
+    const doRead = stepIdx =>
+      evaluatePreToolUse(
+        {
+          conversationId: rawConvId,
+          stepIdx,
+          workspacePaths: [tmpWorkspace],
+          toolCall: { name: 'read_file', args: { Path: rel, StartLine: 1, EndLine: 1 } }
+        },
+        tmpWorkspace
+      );
+
+    assert.strictEqual(doRead(1).decision, 'allow', 'first read allowed');
+    assert.ok(existsSync(readsPath), 'per-conversation reads file created with sanitized convId');
+    assert.strictEqual(doRead(1).decision, 'allow', 'same stepIdx replay is allowed');
+    assert.strictEqual(doRead(2).decision, 'deny', 'second read at different stepIdx is denied');
+
+    evaluateSessionStart({ conversationId: rawConvId, workspacePaths: [tmpWorkspace] }, tmpWorkspace);
+    assert.strictEqual(readFileSync(readsPath, 'utf8'), '', 'SessionStart clears per-conversation reads file');
+    assert.strictEqual(doRead(3).decision, 'allow', 'read allowed again after SessionStart reset');
+  });
+
+  it('Model routing enforcement: enforces sdlc.phaseCfg.model on invoke_subagent and swarm add', () => {
+    const orchConvId = 'orch-model-routing-104';
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 104, phase: 'plan', orchestratorConversationId: orchConvId }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-104.json'),
+      JSON.stringify({ issue: 104, id: 'ISSUE-104', branch: 'feature/issue-104', phase: 'plan', orchestratorConversationId: orchConvId, attempts: {} }),
+      'utf8'
+    );
+
+    // Plan phase (model: 'inherit') denies non-inherit model
+    const badPlanSub = evaluatePreToolUse(
+      {
+        conversationId: orchConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'invoke_subagent', args: { TypeName: 'planner', Model: 'gemini-2.5-flash' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(badPlanSub.decision, 'deny', 'Plan phase denies non-inherit Model on invoke_subagent');
+    assert.ok(badPlanSub.reason.includes('SDLC MODEL ROUTING'), 'Reason mentions SDLC MODEL ROUTING');
+
+    const badPlanSwarm = evaluatePreToolUse(
+      {
+        conversationId: orchConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'planner', model: 'gemini-2.5-flash' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(badPlanSwarm.decision, 'deny', 'Plan phase denies non-inherit model on swarm add');
+
+    const goodPlanSub = evaluatePreToolUse(
+      {
+        conversationId: orchConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'invoke_subagent', args: { TypeName: 'planner', Model: 'inherit' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(goodPlanSub.decision, 'allow', 'Plan phase allows Model: inherit');
+
+    // Code phase (model: 'gemini-4-hydrogen-medium') requires hydrogen on swarm add
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 104, phase: 'code', orchestratorConversationId: orchConvId }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-104.json'),
+      JSON.stringify({ issue: 104, id: 'ISSUE-104', branch: 'feature/issue-104', phase: 'code', orchestratorConversationId: orchConvId, attempts: {} }),
+      'utf8'
+    );
+
+    const badCodeSwarm = evaluatePreToolUse(
+      {
+        conversationId: orchConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'coder', model: 'other-model' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(badCodeSwarm.decision, 'deny', 'Code phase denies non-hydrogen model on swarm add');
+
+    const goodCodeSwarm = evaluatePreToolUse(
+      {
+        conversationId: orchConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'coder', model: 'gemini-4-hydrogen-medium' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(goodCodeSwarm.decision, 'allow', 'Code phase allows gemini-4-hydrogen-medium on swarm add');
+  });
+
+  it('Turn budget enforcement: warns at 60%, final-turn directive at 100%, hard cap terminates at > maxTurns + 2', () => {
+    const subConvId = 'sub-budget-105';
+    const orchConvId = 'orch-budget-105';
+    // red phase in templates/sdlc.config.json has maxTurns: 20
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 105, phase: 'red', activeConversationId: subConvId, orchestratorConversationId: orchConvId }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-105.json'),
+      JSON.stringify({
+        issue: 105,
+        id: 'ISSUE-105',
+        branch: 'feature/issue-105',
+        phase: 'red',
+        activeConversationId: subConvId,
+        orchestratorConversationId: orchConvId,
+        attempts: {}
+      }),
+      'utf8'
+    );
+
+    const under = checkTurnBudget({ conversationId: subConvId, workspacePaths: [tmpWorkspace], invocationNum: 11, lastUserInput: 'ISSUE-105' }, tmpWorkspace);
+    assert.deepStrictEqual(under, {}, 'Below 60% returns {}');
+
+    const warn60 = checkTurnBudget({ conversationId: subConvId, workspacePaths: [tmpWorkspace], invocationNum: 12, lastUserInput: 'ISSUE-105' }, tmpWorkspace);
+    assert.ok(warn60.injectSteps?.[0]?.ephemeralMessage?.includes('Turn budget warning (12/20)'), '60% returns Turn budget warning');
+    assert.strictEqual(warn60.terminationBehavior, undefined, '60% does not terminate');
+
+    const final100 = checkTurnBudget({ conversationId: subConvId, workspacePaths: [tmpWorkspace], invocationNum: 20, lastUserInput: 'ISSUE-105' }, tmpWorkspace);
+    assert.ok(final100.injectSteps?.[0]?.ephemeralMessage?.includes('FINAL TURN (20/20)'), '100% returns FINAL TURN directive');
+    assert.ok(final100.injectSteps?.[0]?.ephemeralMessage?.includes('bv write-red'), 'FINAL TURN includes exit verb');
+    assert.strictEqual(final100.terminationBehavior, undefined, '100% does not terminate yet');
+
+    const grace22 = checkTurnBudget({ conversationId: subConvId, workspacePaths: [tmpWorkspace], invocationNum: 22, lastUserInput: 'ISSUE-105' }, tmpWorkspace);
+    assert.ok(grace22.injectSteps?.[0]?.ephemeralMessage?.includes('FINAL TURN (22/20)'), 'maxTurns + 2 still gives FINAL TURN');
+
+    const hardCap = checkTurnBudget({ conversationId: subConvId, workspacePaths: [tmpWorkspace], invocationNum: 23, lastUserInput: 'ISSUE-105' }, tmpWorkspace);
+    assert.strictEqual(hardCap.terminationBehavior, 'terminate', '> maxTurns + 2 terminates session');
+    assert.ok(hardCap.injectSteps?.[0]?.errorMessage?.userMessage?.includes('TURN BUDGET EXCEEDED'), 'Hard cap returns errorMessage for orchestrator');
+  });
+
+  it('Navigation verbs: map, symbol, refs, read-symbol are allowed for subagents regardless of sdlc.config.json', () => {
+    const subConvId = 'sub-nav-106';
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 106, phase: 'red', activeConversationId: subConvId }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-106.json'),
+      JSON.stringify({ issue: 106, id: 'ISSUE-106', branch: 'feature/issue-106', phase: 'red', activeConversationId: subConvId, attempts: {} }),
+      'utf8'
+    );
+
+    for (const verb of ['map', 'symbol', 'refs', 'read-symbol']) {
+      const res = evaluatePreToolUse(
+        {
+          conversationId: subConvId,
+          workspacePaths: [tmpWorkspace],
+          lastUserInput: 'ISSUE-106',
+          toolCall: { name: 'run_command', args: { CommandLine: `bv ${verb} foo` } }
+        },
+        tmpWorkspace
+      );
+      assert.strictEqual(res.decision, 'allow', `Expected bv ${verb} to be allowed`);
+    }
+  });
 });

@@ -3,7 +3,7 @@ name: planner
 description: Formulates scope and technical architecture into a unified plan.
 mainAgent: false
 subagent: true
-model: flash
+model: inherit
 commandExecutionPolicy: auto
 inheritCustomizations: false
 excludeDefaultComponents: true
@@ -16,5 +16,5 @@ tools:
 ---
 # Systems Architect & Product Planner Role Contract (Budget <= 20 turns)
 Follow SessionStart; write .bv/packets/ISSUE-<n>/plan.md (Sec 1: ACs, Sec 2: Blueprint).
-Batch AST reads with `bv read-slice` & `bv outline`; NO single-file micro-reads.
+Navigate with `bv map`/`bv symbol`/`bv refs`/multi-file `bv outline`/batched `bv read-symbol` (no `find`/`ls`/`grep` or 200-line chunks); batch >=3 parallel tools/turn in discovery.
 Run `bv post-comment plan`. Never edit source or test files.
