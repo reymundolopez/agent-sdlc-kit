@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
+import { join, basename, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   extractFileOutline,
@@ -192,6 +192,33 @@ describe('agent-sdlc-kit Navigation & AST Primitives Suite', () => {
     assert.strictEqual(subMap.root, 'apps/storefront/src');
     assert.strictEqual(subMap.totalFiles, 1);
     assert.strictEqual(subMap.entries[0].file, 'apps/storefront/src/CartDrawer.tsx');
+  });
+
+  it('buildRepoMap throws Directory not found for nonexistent dir and supports includeMethods', async () => {
+    await assert.rejects(
+      () => buildRepoMap({ dir: 'apps/does-not-exist', repoDir }),
+      /Directory not found/
+    );
+
+    const tsSource = resolve(process.cwd(), '../bv-ososapp/node_modules/typescript');
+    const tsTarget = join(repoDir, 'node_modules/typescript');
+    if (existsSync(tsSource) && !existsSync(tsTarget)) {
+      symlinkSync(tsSource, tsTarget, 'dir');
+    }
+
+    const compactMap = await buildRepoMap({ dir: 'apps/backend/src', repoDir, maxFiles: 100 });
+    const ordersCompact = compactMap.entries.find(e => e.file === 'apps/backend/src/orders.ts');
+    assert.ok(ordersCompact);
+    assert.ok(ordersCompact.exports.includes('OrderService'));
+    assert.ok(!ordersCompact.exports.includes('OrderService.createOrder'));
+
+    const fullMap = await buildRepoMap({ dir: 'apps/backend/src', repoDir, maxFiles: 100, includeMethods: true });
+    const ordersFull = fullMap.entries.find(e => e.file === 'apps/backend/src/orders.ts');
+    assert.ok(ordersFull);
+    assert.ok(ordersFull.exports.includes('OrderService'));
+    if (existsSync(tsTarget)) {
+      assert.ok(ordersFull.exports.includes('OrderService.createOrder'));
+    }
   });
 
   it('findSymbol locates exact symbol definitions', async () => {
