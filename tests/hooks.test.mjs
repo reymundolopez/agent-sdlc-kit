@@ -37,9 +37,8 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
     rmSync(tmpWorkspace, { recursive: true, force: true });
   });
 
-  it('Always-On Security Denies: blocks ssh, mysql, pm2, sudo, printenv, env, and .env* across ALL sessions', () => {
+  it('Always-On Security Denies: blocks mysql, pm2, sudo, printenv, env, and .env* across ALL sessions', () => {
     const forbiddenCommands = [
-      'ssh linode "mysql -D osos_db"',
       'mysql -u root -p',
       'pm2 restart bv-backend',
       'sudo rm -rf /tmp/x',
@@ -63,6 +62,78 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
       );
       assert.strictEqual(res.decision, 'deny', `Expected command "${cmd}" to be denied`);
       assert.ok(res.reason && res.reason.includes('SECURITY DENY'), `Expected SECURITY DENY reason for "${cmd}"`);
+    }
+  });
+
+  it('Selective SSH/SCP/SFTP Scoping: blocks ssh/scp/sftp and /.ssh/ only inside restricted workspaces', () => {
+    const sshCommands = ['ssh linode "uptime"', 'scp file.txt user@host:/tmp/', 'sftp user@host'];
+
+    // 1. Inside /Users/reymundolopez/BV (via workspacePaths, payload.cwd, or startDir) -> DENY
+    for (const cmd of sshCommands) {
+      const viaWs = evaluatePreToolUse({
+        conversationId: 'bv-chat-1',
+        workspacePaths: ['/Users/reymundolopez/BV/bv-ososapp'],
+        toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+      });
+      assert.strictEqual(viaWs.decision, 'deny', `Expected "${cmd}" to be denied in BV subdir`);
+
+      const viaCwd = evaluatePreToolUse({
+        conversationId: 'bv-chat-2',
+        cwd: '/Users/reymundolopez/BV',
+        toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+      });
+      assert.strictEqual(viaCwd.decision, 'deny', `Expected "${cmd}" to be denied via payload.cwd`);
+
+      const viaStartDir = evaluatePreToolUse(
+        {
+          conversationId: 'bv-chat-3',
+          toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+        },
+        '/Users/reymundolopez/BV'
+      );
+      assert.strictEqual(viaStartDir.decision, 'deny', `Expected "${cmd}" to be denied via startDir`);
+    }
+
+    const bvSshRead = evaluatePreToolUse({
+      conversationId: 'bv-chat-4',
+      cwd: '/Users/reymundolopez/BV',
+      toolCall: { name: 'read_file', args: { Path: '/Users/reymundolopez/.ssh/config' } }
+    });
+    assert.strictEqual(bvSshRead.decision, 'deny', 'Expected /.ssh/ read to be denied inside BV');
+
+    // 2. Outside /Users/reymundolopez/BV (including sibling prefix BV-other) -> ALLOW
+    for (const outsideDir of ['/Users/reymundolopez/other-project', '/Users/reymundolopez/BV-other', tmpWorkspace]) {
+      for (const cmd of [...sshCommands, 'ftp files.example.com']) {
+        const res = evaluatePreToolUse(
+          {
+            conversationId: 'other-chat-1',
+            cwd: outsideDir,
+            toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+          },
+          outsideDir
+        );
+        assert.strictEqual(res.decision, 'allow', `Expected "${cmd}" to be allowed in ${outsideDir}`);
+      }
+
+      const otherSshRead = evaluatePreToolUse({
+        conversationId: 'other-chat-2',
+        cwd: outsideDir,
+        toolCall: { name: 'read_file', args: { Path: '/Users/reymundolopez/.ssh/config' } }
+      });
+      assert.strictEqual(otherSshRead.decision, 'allow', `Expected /.ssh/ read to be allowed in ${outsideDir}`);
+    }
+
+    // 3. Opt-in extra restricted directory via BV_SSH_BLOCK_DIRS -> DENY
+    process.env.BV_SSH_BLOCK_DIRS = tmpWorkspace;
+    try {
+      const optInRes = evaluatePreToolUse({
+        conversationId: 'optin-chat-1',
+        cwd: tmpWorkspace,
+        toolCall: { name: 'run_command', args: { CommandLine: 'ssh prod-box' } }
+      });
+      assert.strictEqual(optInRes.decision, 'deny', 'Expected ssh to be denied when workspace is in BV_SSH_BLOCK_DIRS');
+    } finally {
+      delete process.env.BV_SSH_BLOCK_DIRS;
     }
   });
 
@@ -319,10 +390,10 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
       const killSwitchRes = evaluatePreToolUse(
         {
           conversationId: sdlcConvId,
-          workspacePaths: [tmpWorkspace],
+          workspacePaths: ['/Users/reymundolopez/BV'],
           toolCall: { name: 'run_command', args: { CommandLine: 'ssh linode' } }
         },
-        tmpWorkspace
+        '/Users/reymundolopez/BV'
       );
       assert.strictEqual(killSwitchRes.decision, 'allow', 'BV_HOOKS=off bypasses hook enforcement');
     } finally {
