@@ -897,4 +897,119 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
       assert.strictEqual(res.decision, 'allow', `Expected bv ${verb} to be allowed`);
     }
   });
+
+  it('Batch Round mode: opt-in round: prompt and spawned subagents bypass SDLC locks while keeping security denies', () => {
+    const rootConvId = 'root-batch-201';
+    const childConvId = 'child-batch-201';
+    const grandChildConvId = 'grandchild-batch-201';
+    // Stale active issue ledger in review phase (would normally lock subagents to review-static only)
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ACTIVE_ISSUE'),
+      JSON.stringify({ issue: 201, phase: 'review' }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpWorkspace, '.bv', 'state', 'ISSUE-201.json'),
+      JSON.stringify({ issue: 201, id: 'ISSUE-201', branch: 'feature/issue-201', phase: 'review', attempts: {} }),
+      'utf8'
+    );
+
+    // 1. Root turn 1 with `round:` prefix suppresses SDLC SessionStart banner and persists batch marker
+    const startRes = evaluateSessionStart(
+      { conversationId: rootConvId, workspacePaths: [tmpWorkspace], lastUserInput: 'round: fix 5 spirit UI items' },
+      tmpWorkspace
+    );
+    assert.deepStrictEqual(startRes, {}, 'Batch round SessionStart should not inject SDLC active banner');
+
+    // 2. Root turn 2 without `round:` prefix stays in batch mode and can spawn subagents without model routing block
+    const spawnRes = evaluatePreToolUse(
+      {
+        conversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        lastUserInput: 'proceed with wave 2',
+        toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Wave Worker', Model: 'flash' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(spawnRes.decision, 'allow', 'Root in batch mode may spawn subagents freely');
+
+    // 3. Spawned subagent inherits batch mode via parentConversationId: plain shell + edits allowed, Stop not trapped
+    const childCmd = evaluatePreToolUse(
+      {
+        conversationId: childConvId,
+        parentConversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        lastUserInput: 'Implement item 3 on branch fb/03-pricing',
+        toolCall: { name: 'run_command', args: { CommandLine: 'pnpm round gate' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(childCmd.decision, 'allow', 'Spawned subagent in batch mode may run pnpm round gate');
+
+    const childEdit = evaluatePreToolUse(
+      {
+        conversationId: childConvId,
+        parentConversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        lastUserInput: 'Implement item 3',
+        toolCall: { name: 'edit_file', args: { Path: 'apps/spirit/src/App.tsx' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(childEdit.decision, 'allow', 'Spawned subagent in batch mode may edit app files even when stale ledger is in review');
+
+    const childStop = evaluateStop(
+      {
+        conversationId: childConvId,
+        parentConversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        terminationReason: 'NO_TOOL_CALL'
+      },
+      tmpWorkspace
+    );
+    assert.deepStrictEqual(childStop, {}, 'Spawned subagent Stop hook must not trap in stale ledger exit condition');
+
+    // 4. Grandchild subagent also inherits batch mode
+    const grandChildCmd = evaluatePreToolUse(
+      {
+        conversationId: grandChildConvId,
+        parentConversationId: childConvId,
+        workspacePaths: [tmpWorkspace],
+        lastUserInput: 'Run specs',
+        toolCall: { name: 'run_command', args: { CommandLine: 'git status' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(grandChildCmd.decision, 'allow', 'Nested grandchild subagent inherits batch mode');
+
+    // 5. Always-on security denies STILL block spawned subagents in batch mode
+    const childEnv = evaluatePreToolUse(
+      {
+        conversationId: childConvId,
+        parentConversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'read_file', args: { Path: '.env' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(childEnv.decision, 'deny', 'Always-on .env deny must remain active in batch mode');
+
+    const childMysql = evaluatePreToolUse(
+      {
+        conversationId: childConvId,
+        parentConversationId: rootConvId,
+        workspacePaths: [tmpWorkspace],
+        toolCall: { name: 'run_command', args: { CommandLine: 'mysql -u root' } }
+      },
+      tmpWorkspace
+    );
+    assert.strictEqual(childMysql.decision, 'deny', 'Always-on mysql deny must remain active in batch mode');
+
+    // 6. Re-entering SDLC via /orchestrate clears batch mode
+    const reenter = evaluateSessionStart(
+      { conversationId: rootConvId, workspacePaths: [tmpWorkspace], lastUserInput: '/orchestrate 201' },
+      tmpWorkspace
+    );
+    assert.ok(reenter.injectSteps?.[0]?.systemMessage?.systemMessage?.includes('ISSUE-201'), 'Re-entering /orchestrate restores SDLC mode');
+  });
 });
