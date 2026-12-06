@@ -1005,6 +1005,19 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
     );
     assert.strictEqual(childMysql.decision, 'deny', 'Always-on mysql deny must remain active in batch mode');
 
+    for (const blocked of ['pnpm prod:refresh', 'pnpm prod:photos', 'pnpm dev:pull-prod', 'pkill node', 'killall node']) {
+      const r = evaluatePreToolUse(
+        {
+          conversationId: childConvId,
+          parentConversationId: rootConvId,
+          workspacePaths: [tmpWorkspace],
+          toolCall: { name: 'run_command', args: { CommandLine: blocked } }
+        },
+        tmpWorkspace
+      );
+      assert.strictEqual(r.decision, 'deny', `Expected "${blocked}" to remain denied in batch mode`);
+    }
+
     // 6. Re-entering SDLC via /orchestrate clears batch mode
     const reenter = evaluateSessionStart(
       { conversationId: rootConvId, workspacePaths: [tmpWorkspace], lastUserInput: '/orchestrate 201' },
