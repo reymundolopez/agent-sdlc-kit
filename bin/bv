@@ -37,6 +37,7 @@ import {
   cmdWatchCi,
   cmdVpsStatus,
   cmdVerifyProd,
+  cmdSyncMain,
   cmdCloseIssue,
   cmdBlockIssue,
   cmdDbUp,
@@ -191,6 +192,9 @@ try {
       break;
     case 'vps-status':
       await cmdVpsStatus(ctx, restArgs);
+      break;
+    case 'sync-main':
+      await cmdSyncMain(ctx, restArgs);
       break;
     case 'verify-prod':
       await cmdVerifyProd(ctx, restArgs);
