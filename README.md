@@ -19,8 +19,12 @@ Portable Antigravity CLI (`agy`) plugin enforcing a deterministic-first software
 - `tests/hooks.test.mjs` — Automated hook & TDD enforcement unit test suite
 
 ## Per-Repo Adoption
-1. Install the kit **once** as a plugin (hooks, skills and agents come from the plugin only). For kit development, symlink the plugin dir to your checkout: `ln -s <checkout> ~/.gemini/config/plugins/agent-sdlc-kit`.
-2. In each project run `bv init` (idempotent; writes only `.agents/sdlc.config.json`, `.bv/{state,packets,logs}` and a `.bv/` `.gitignore` entry; `--force` replaces the config). It refuses if a local `.agents/hooks.json` registers the kit (`--allow-local-hooks` to override).
+1. Install the kit **once** as a plugin (hooks, skills and agents come from the plugin only). For kit development, symlink the plugin dir to your checkout: `ln -s <checkout> ~/.gemini/config/plugins/agent-sdlc-kit`. Unconfigured repositories (those without `.agents/sdlc.config.json`) are completely untouched—all hooks are strict no-ops with zero `.bv/` file creation and zero denies.
+2. In each project that wants the kit, run `bv init` (idempotent; writes `.agents/sdlc.config.json`, `.bv/{state,packets,logs}` and a `.bv/` `.gitignore` entry; `--force` replaces the config):
+   - `bv init` (default `mode: "opt-in"`): **task-scoped**—normal chats stay unrestricted; SDLC enforcement activates only in conversations started with `/orchestrate`, `orchestrate issue`, `[SDLC]`, or `bv start-issue` (and their spawned subagents).
+   - `bv init --mode=always`: **repo-wide**—enforces security guards and active-ledger SDLC locks on all sessions in the repo (opt out per chat with `round:` or `[NO-SDLC]`).
+   - Set `"enabled": false` or `"mode": "off"` in `.agents/sdlc.config.json` to disable the kit for a repo.
+   - Pass `--workspace-plugin` to also write `.agents/plugins.json` if you prefer per-workspace plugin loading without a global `~/.gemini/config/plugins/` symlink.
 3. Run `bv doctor`: it fails if the kit is registered more than once (double hook firing) and warns on `.agents/{agents,skills}` files that shadow the kit's.
 4. Run `bv run-issue <n>` (or step through `bv start-issue <n>`, `bv set-phase`, `bv verify`, `bv ship`).
 

@@ -103,7 +103,7 @@ if (verb === 'init') {
   process.exit(0);
 }
 
-const ctx = resolveContext(process.cwd());
+const ctx = resolveContext(process.cwd(), { fallbackTemplate: true, createDirs: false });
 
 try {
   switch (verb) {

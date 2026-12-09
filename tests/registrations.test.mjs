@@ -84,6 +84,26 @@ describe('bv init', () => {
     assert.match(r.stdout, /Refusing to init/);
     assert.strictEqual(run(d, '--allow-local-hooks').status, 0);
   });
+
+  it('defaults to mode=opt-in and supports --mode=always and --workspace-plugin', () => {
+    const d1 = tmp();
+    assert.strictEqual(run(d1).status, 0);
+    const cfg1 = JSON.parse(readFileSync(join(d1, '.agents', 'sdlc.config.json'), 'utf8'));
+    assert.strictEqual(cfg1.enabled, true);
+    assert.strictEqual(cfg1.mode, 'opt-in');
+    assert.strictEqual(cfg1.security.applyOutsideSdlc, false);
+    assert.strictEqual(existsSync(join(d1, '.agents', 'plugins.json')), false);
+
+    const d2 = tmp();
+    const r2 = run(d2, '--mode=always', '--workspace-plugin');
+    assert.strictEqual(r2.status, 0, r2.stdout + r2.stderr);
+    const cfg2 = JSON.parse(readFileSync(join(d2, '.agents', 'sdlc.config.json'), 'utf8'));
+    assert.strictEqual(cfg2.mode, 'always');
+    assert.strictEqual(cfg2.security.applyOutsideSdlc, true);
+    const plugins2 = JSON.parse(readFileSync(join(d2, '.agents', 'plugins.json'), 'utf8'));
+    assert.ok(Array.isArray(plugins2.entries) && plugins2.entries.length === 1);
+    assert.deepStrictEqual(plugins2.entries[0].include_only, ['agent-sdlc-kit']);
+  });
 });
 
 describe('bv doctor --fix', () => {

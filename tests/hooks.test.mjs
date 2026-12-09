@@ -26,9 +26,13 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
       JSON.stringify({ name: 'test-repo', version: '1.0.0' }),
       'utf8'
     );
+    const tplCfg = JSON.parse(readFileSync(new URL('../templates/sdlc.config.json', import.meta.url), 'utf8'));
+    tplCfg.enabled = true;
+    tplCfg.mode = 'always';
+    tplCfg.security = { ...(tplCfg.security || {}), enabled: true, applyOutsideSdlc: true };
     writeFileSync(
       join(tmpWorkspace, '.agents', 'sdlc.config.json'),
-      readFileSync(new URL('../templates/sdlc.config.json', import.meta.url), 'utf8'),
+      JSON.stringify(tplCfg, null, 2),
       'utf8'
     );
   });
@@ -1024,5 +1028,183 @@ describe('agent-sdlc-kit Hook Enforcement & TDD Unit Suite', () => {
       tmpWorkspace
     );
     assert.ok(reenter.injectSteps?.[0]?.systemMessage?.systemMessage?.includes('ISSUE-201'), 'Re-entering /orchestrate restores SDLC mode');
+  });
+
+  it('Unconfigured workspace: all 5 hooks are no-ops, security/SDLC are off, and no .bv/ directory is created', () => {
+    const cleanDir = mkdtempSync(join(tmpdir(), 'bv-unconfigured-'));
+    try {
+      const startRes = evaluateSessionStart({ conversationId: 'clean-1', workspacePaths: [cleanDir] }, cleanDir);
+      assert.deepStrictEqual(startRes, {});
+
+      for (const cmd of ['mysql -u root', 'rm -rf ./dist', 'cat .env', 'ssh host', 'printenv']) {
+        const preCmd = evaluatePreToolUse(
+          { conversationId: 'clean-1', workspacePaths: [cleanDir], toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+          cleanDir
+        );
+        assert.strictEqual(preCmd.decision, 'allow', `Expected "${cmd}" to be allowed in unconfigured repo`);
+      }
+
+      const preRead = evaluatePreToolUse(
+        { conversationId: 'clean-1', workspacePaths: [cleanDir], toolCall: { name: 'read_file', args: { Path: '.env' } } },
+        cleanDir
+      );
+      assert.strictEqual(preRead.decision, 'allow');
+
+      const preWrite = evaluatePreToolUse(
+        { conversationId: 'clean-1', workspacePaths: [cleanDir], toolCall: { name: 'edit_file', args: { Path: '.env.local' } } },
+        cleanDir
+      );
+      assert.strictEqual(preWrite.decision, 'allow');
+
+      assert.deepStrictEqual(
+        evaluatePostToolUse({ conversationId: 'clean-1', workspacePaths: [cleanDir], toolCall: { name: 'run_command', args: {} } }, cleanDir),
+        {}
+      );
+      assert.deepStrictEqual(
+        evaluatePreInvocation({ conversationId: 'clean-1', workspacePaths: [cleanDir], invocationNum: 99 }, cleanDir),
+        {}
+      );
+      assert.deepStrictEqual(
+        evaluateStop({ conversationId: 'clean-1', workspacePaths: [cleanDir], terminationReason: 'NO_TOOL_CALL' }, cleanDir),
+        {}
+      );
+      assert.strictEqual(existsSync(join(cleanDir, '.bv')), false, 'Unconfigured workspace must not create .bv/');
+    } finally {
+      rmSync(cleanDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Disabled workspace (enabled: false or mode: off): all 5 hooks are no-ops and no .bv/ is created', () => {
+    const offDir = mkdtempSync(join(tmpdir(), 'bv-disabled-'));
+    try {
+      mkdirSync(join(offDir, '.agents'), { recursive: true });
+      writeFileSync(join(offDir, '.agents', 'sdlc.config.json'), JSON.stringify({ enabled: false, mode: 'off' }), 'utf8');
+
+      assert.deepStrictEqual(evaluateSessionStart({ conversationId: 'off-1', workspacePaths: [offDir] }, offDir), {});
+      assert.strictEqual(
+        evaluatePreToolUse(
+          { conversationId: 'off-1', workspacePaths: [offDir], toolCall: { name: 'read_file', args: { Path: '.env' } } },
+          offDir
+        ).decision,
+        'allow'
+      );
+      assert.deepStrictEqual(
+        evaluatePostToolUse({ conversationId: 'off-1', workspacePaths: [offDir], toolCall: { name: 'read_file', args: {} } }, offDir),
+        {}
+      );
+      assert.strictEqual(existsSync(join(offDir, '.bv')), false, 'Disabled workspace must not create .bv/');
+    } finally {
+      rmSync(offDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Task-scoped mode (opt-in): normal chats are unrestricted; /orchestrate or bv start-issue activates SDLC for conversation + subagents', () => {
+    const optDir = mkdtempSync(join(tmpdir(), 'bv-optin-'));
+    try {
+      mkdirSync(join(optDir, '.agents'), { recursive: true });
+      mkdirSync(join(optDir, '.bv', 'state'), { recursive: true });
+      mkdirSync(join(optDir, 'apps', 'api'), { recursive: true });
+      writeFileSync(join(optDir, 'package.json'), JSON.stringify({ name: 'optin-app' }), 'utf8');
+
+      const tpl = JSON.parse(readFileSync(new URL('../templates/sdlc.config.json', import.meta.url), 'utf8'));
+      tpl.mode = 'opt-in';
+      tpl.security.applyOutsideSdlc = false;
+      tpl.telemetry = { enabled: true, onlyDuringSdlc: true };
+      writeFileSync(join(optDir, '.agents', 'sdlc.config.json'), JSON.stringify(tpl, null, 2), 'utf8');
+
+      // Active ledger exists on disk from a previous task
+      writeFileSync(join(optDir, '.bv', 'state', 'ACTIVE_ISSUE'), JSON.stringify({ issue: 301, phase: 'code' }), 'utf8');
+      writeFileSync(
+        join(optDir, '.bv', 'state', 'ISSUE-301.json'),
+        JSON.stringify({ id: 'ISSUE-301', issue: 301, phase: 'code', branch: 'feat/301', red: { tests: ['a.test.mjs'] }, attempts: {} }),
+        'utf8'
+      );
+      const longFile = Array.from({ length: 220 }, (_, i) => `const x${i} = ${i};`).join('\n');
+      writeFileSync(join(optDir, 'apps', 'api', 'big.ts'), longFile, 'utf8');
+
+      // 1. Normal ad-hoc chat in opt-in repo: no SessionStart injection, .env & >200-line reads allowed, no telemetry
+      const adhocStart = evaluateSessionStart({ conversationId: 'normal-chat', workspacePaths: [optDir], lastUserInput: 'explain auth' }, optDir);
+      assert.deepStrictEqual(adhocStart, {});
+      assert.strictEqual(
+        evaluatePreToolUse({ conversationId: 'normal-chat', workspacePaths: [optDir], toolCall: { name: 'read_file', args: { Path: '.env' } } }, optDir).decision,
+        'allow'
+      );
+      assert.strictEqual(
+        evaluatePreToolUse({ conversationId: 'normal-chat', workspacePaths: [optDir], toolCall: { name: 'read_file', args: { Path: 'apps/api/big.ts' } } }, optDir).decision,
+        'allow'
+      );
+      evaluatePostToolUse({ conversationId: 'normal-chat', workspacePaths: [optDir], toolCall: { name: 'read_file', args: {} } }, optDir);
+      assert.strictEqual(existsSync(join(optDir, '.bv', 'calls.jsonl')), false, 'onlyDuringSdlc skips calls.jsonl for normal chats');
+
+      // 2. Explicit opt-in prompt (/orchestrate) activates SDLC for this conversation + child subagent
+      const sdlcStart = evaluateSessionStart(
+        { conversationId: 'sdlc-root', workspacePaths: [optDir], lastUserInput: '/orchestrate issue 301' },
+        optDir
+      );
+      assert.ok(sdlcStart.injectSteps?.[0]?.systemMessage?.systemMessage?.includes('ISSUE-301'));
+
+      const subRead = evaluatePreToolUse(
+        { conversationId: 'sdlc-child', parentConversationId: 'sdlc-root', workspacePaths: [optDir], toolCall: { name: 'read_file', args: { Path: 'apps/api/big.ts' } } },
+        optDir
+      );
+      assert.strictEqual(subRead.decision, 'deny', 'Child subagent of opted-in conversation inherits SDLC read guard');
+
+      // 3. Opt-out prompt ([NO-SDLC]) clears opt-in state
+      const optOutStart = evaluateSessionStart(
+        { conversationId: 'sdlc-root', workspacePaths: [optDir], lastUserInput: '[NO-SDLC] just answer a quick question' },
+        optDir
+      );
+      assert.deepStrictEqual(optOutStart, {});
+
+      // 4. applyOutsideSdlc: true enforces security denies on normal chats while keeping SDLC locks off
+      tpl.security.applyOutsideSdlc = true;
+      writeFileSync(join(optDir, '.agents', 'sdlc.config.json'), JSON.stringify(tpl, null, 2), 'utf8');
+      assert.strictEqual(
+        evaluatePreToolUse({ conversationId: 'normal-chat-2', workspacePaths: [optDir], toolCall: { name: 'read_file', args: { Path: '.env' } } }, optDir).decision,
+        'deny'
+      );
+      assert.strictEqual(
+        evaluatePreToolUse({ conversationId: 'normal-chat-2', workspacePaths: [optDir], toolCall: { name: 'read_file', args: { Path: 'apps/api/big.ts' } } }, optDir).decision,
+        'allow'
+      );
+    } finally {
+      rmSync(optDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Configurable enforcement.coderAllowedPaths allows custom source directories', () => {
+    const customDir = mkdtempSync(join(tmpdir(), 'bv-custom-paths-'));
+    try {
+      mkdirSync(join(customDir, '.agents'), { recursive: true });
+      mkdirSync(join(customDir, '.bv', 'state'), { recursive: true });
+      mkdirSync(join(customDir, 'src'), { recursive: true });
+      writeFileSync(join(customDir, 'package.json'), JSON.stringify({ name: 'custom-app' }), 'utf8');
+
+      const tpl = JSON.parse(readFileSync(new URL('../templates/sdlc.config.json', import.meta.url), 'utf8'));
+      tpl.mode = 'always';
+      tpl.enforcement = { maxReadLines: 200, dedupeReads: true, coderAllowedPaths: ['src/'] };
+      writeFileSync(join(customDir, '.agents', 'sdlc.config.json'), JSON.stringify(tpl, null, 2), 'utf8');
+      writeFileSync(join(customDir, '.bv', 'state', 'ACTIVE_ISSUE'), JSON.stringify({ issue: 401, phase: 'code' }), 'utf8');
+      writeFileSync(
+        join(customDir, '.bv', 'state', 'ISSUE-401.json'),
+        JSON.stringify({ id: 'ISSUE-401', issue: 401, phase: 'code', branch: 'feat/401', red: { tests: [] }, attempts: {} }),
+        'utf8'
+      );
+
+      const allowSrc = evaluatePreToolUse(
+        { conversationId: 'subagent-coder-1', isSubagent: true, workspacePaths: [customDir], toolCall: { name: 'edit_file', args: { Path: 'src/index.ts' } } },
+        customDir
+      );
+      assert.strictEqual(allowSrc.decision, 'allow');
+
+      const denyOther = evaluatePreToolUse(
+        { conversationId: 'subagent-coder-1', isSubagent: true, workspacePaths: [customDir], toolCall: { name: 'edit_file', args: { Path: 'docs/readme.md' } } },
+        customDir
+      );
+      assert.strictEqual(denyOther.decision, 'deny');
+      assert.match(denyOther.reason, /src\//);
+    } finally {
+      rmSync(customDir, { recursive: true, force: true });
+    }
   });
 });

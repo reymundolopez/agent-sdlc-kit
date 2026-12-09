@@ -1,4 +1,27 @@
 {
+  "enabled": true,
+  "mode": "opt-in",
+  "telemetry": {
+    "enabled": true,
+    "onlyDuringSdlc": true
+  },
+  "security": {
+    "enabled": true,
+    "applyOutsideSdlc": false,
+    "blockDotEnv": true,
+    "blockSsh": false,
+    "blockDangerousShell": true,
+    "protectedFiles": [".agents/hooks.json", "scripts/orchestrator-harness.mjs"]
+  },
+  "enforcement": {
+    "maxReadLines": 200,
+    "dedupeReads": true,
+    "coderAllowedPaths": ["apps/", "packages/"]
+  },
+  "triggers": {
+    "optInPrompts": ["^/orchestrate\\b", "^orchestrate\\s+issue\\b", "^\\[SDLC\\]"],
+    "optOutPrompts": ["^round(?:\\s*\\((?:no deploy|no merge)\\))?\\s*:", "^/batch-round\\b", "^\\[NO-SDLC\\]"]
+  },
   "repos": {
     "backlog": "reymundolopez/bv-blueprint",
     "code": "bv-ososapp"
